@@ -20,8 +20,13 @@ if rg -n 'github\.com/domainry/praxis-identity/(internal|cmd)' \
 fi
 
 if find "$project_root" -mindepth 1 -maxdepth 1 -type d \
-  ! -name .git ! -name runtimeidentity ! -name serviceidentity ! -name securefile ! -name scripts | grep -q .; then
+  ! -name .git ! -name delegatedaccess ! -name internal ! -name runtimeidentity ! -name serviceidentity ! -name securefile ! -name scripts | grep -q .; then
   echo "unexpected top-level SDK directory" >&2
+  exit 1
+fi
+
+if find "$project_root/internal" -mindepth 1 -maxdepth 1 -type d ! -name ed25519trust ! -name strictjson | grep -q .; then
+  echo "unexpected internal SDK directory" >&2
   exit 1
 fi
 

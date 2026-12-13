@@ -78,6 +78,54 @@ func TestRuntimeIdentityClientUsesExactGrantAndRedactsCredentials(t *testing.T) 
 	}
 }
 
+func TestRuntimeIdentityClientRevokesExactRuntimeGeneration(t *testing.T) {
+	client := runtimeIdentityTestClient(t, func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Path {
+		case exchangePath:
+			return runtimeIdentityExchangeResponse(request, "runtime_identity_principal", "revoke")
+		case runtimeRevocationPath:
+			var input struct {
+				TenantID     string `json:"tenant_id"`
+				RuntimeID    string `json:"runtime_id"`
+				FencingToken string `json:"fencing_token"`
+			}
+			if request.Header.Get("Authorization") != "Bearer service-token" || json.NewDecoder(request.Body).Decode(&input) != nil ||
+				input.TenantID != "tenant-a" || input.RuntimeID != "runtime-a" || input.FencingToken != "fencing-token-0001" {
+				t.Fatal("runtime revocation did not bind the exact generation")
+			}
+			return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody, ContentLength: 0}, nil
+		default:
+			return nil, errors.New("unexpected path")
+		}
+	})
+	revocation := RuntimePrincipalRevocation{
+		TenantID: "tenant-a", RuntimeID: "runtime-a", FencingToken: "fencing-token-0001",
+	}
+	if formatted := fmt.Sprintf("%v %#v", revocation, revocation); strings.Contains(formatted, revocation.FencingToken) {
+		t.Fatalf("runtime revocation formatter leaked the fencing token")
+	}
+	err := client.RevokeRuntimePrincipal(t.Context(), revocation)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRuntimeIdentityClientRejectsAmbiguousRevocationBeforeNetwork(t *testing.T) {
+	client := runtimeIdentityTestClient(t, func(*http.Request) (*http.Response, error) {
+		t.Fatal("invalid runtime revocation reached the network")
+		return nil, errors.New("unexpected request")
+	})
+	for _, input := range []RuntimePrincipalRevocation{
+		{TenantID: "tenant-a", RuntimeID: "runtime-a", FencingToken: "short"},
+		{TenantID: "tenant-a", RuntimeID: "runtime-a", FencingToken: "fencing-token-0001\n"},
+		{TenantID: "tenant-a", RuntimeID: "runtime attacker", FencingToken: "fencing-token-0001"},
+	} {
+		if err := client.RevokeRuntimePrincipal(t.Context(), input); !errors.Is(err, ErrRuntimeIdentity) {
+			t.Fatalf("invalid runtime revocation accepted: %v", err)
+		}
+	}
+}
+
 func TestRuntimeIdentityClientAllowsNodeIndependentBootstrap(t *testing.T) {
 	client := runtimeIdentityTestClient(t, func(request *http.Request) (*http.Response, error) {
 		switch request.URL.Path {

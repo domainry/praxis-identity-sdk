@@ -19,6 +19,7 @@ import (
 const (
 	runtimeBootstrapPath       = "/praxis/internal/runtime-bootstraps"
 	runtimeIntrospectionPath   = "/praxis/internal/runtime-principals/introspect"
+	runtimeRevocationPath      = "/praxis/internal/runtime-principals/revoke"
 	connectionTicketPath       = "/praxis/internal/connection-tickets"
 	runtimeIdentityAudience    = "praxis-identity"
 	maximumRuntimeResponseSize = 64 << 10
@@ -104,6 +105,18 @@ type RuntimePrincipalIntrospection struct {
 	Assurance             string
 	PublicKeyThumbprint   string
 }
+
+type RuntimePrincipalRevocation struct {
+	TenantID     string
+	RuntimeID    string
+	FencingToken string
+}
+
+func (value RuntimePrincipalRevocation) String() string {
+	return "serviceidentity.RuntimePrincipalRevocation{fencing_token:[redacted]}"
+}
+
+func (value RuntimePrincipalRevocation) GoString() string { return value.String() }
 
 type ConnectionTicketRequest struct {
 	TenantID           string
@@ -215,6 +228,29 @@ func (client *Client) IntrospectRuntimePrincipal(ctx context.Context, tenantID, 
 	return result, nil
 }
 
+func (client *Client) RevokeRuntimePrincipal(ctx context.Context, input RuntimePrincipalRevocation) error {
+	input.TenantID = strings.TrimSpace(input.TenantID)
+	input.RuntimeID = strings.TrimSpace(input.RuntimeID)
+	if client == nil || ctx == nil || !identifierPattern.MatchString(input.TenantID) ||
+		!identifierPattern.MatchString(input.RuntimeID) || len(input.FencingToken) < 16 || len(input.FencingToken) > 256 ||
+		input.FencingToken != strings.TrimSpace(input.FencingToken) || strings.ContainsAny(input.FencingToken, "\x00\r\n") {
+		return ErrRuntimeIdentity
+	}
+	if _, err := RuntimeFencingRevision(input.FencingToken); err != nil {
+		return ErrRuntimeIdentity
+	}
+	token, err := client.Token(ctx, input.TenantID, runtimeIdentityAudience, []Grant{{Resource: "runtime_identity_principal", Action: "revoke"}})
+	if err != nil {
+		return ErrRuntimeIdentity
+	}
+	request := struct {
+		TenantID     string `json:"tenant_id"`
+		RuntimeID    string `json:"runtime_id"`
+		FencingToken string `json:"fencing_token"`
+	}{TenantID: input.TenantID, RuntimeID: input.RuntimeID, FencingToken: input.FencingToken}
+	return client.postRuntimeIdentityNoContent(ctx, token, runtimeRevocationPath, request)
+}
+
 func (client *Client) IssueConnectionTicket(ctx context.Context, input ConnectionTicketRequest) (ConnectionTicket, error) {
 	input.TenantID = strings.TrimSpace(input.TenantID)
 	input.RuntimeAudience = strings.TrimSpace(input.RuntimeAudience)
@@ -310,6 +346,37 @@ func (client *Client) postRuntimeIdentityJSON(ctx context.Context, token Token, 
 	decoder := json.NewDecoder(bytes.NewReader(content))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(output) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		return ErrRuntimeIdentity
+	}
+	return nil
+}
+
+func (client *Client) postRuntimeIdentityNoContent(ctx context.Context, token Token, path string, input any) error {
+	body, err := json.Marshal(input)
+	if err != nil || len(body) == 0 || len(body) > maximumRuntimeResponseSize {
+		clear(body)
+		return ErrRuntimeIdentity
+	}
+	defer clear(body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, client.endpoint.String()+path, bytes.NewReader(body))
+	if err != nil {
+		return ErrRuntimeIdentity
+	}
+	request.Header.Set("Authorization", "Bearer "+token.Bearer())
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json")
+	response, err := client.http.Do(request)
+	if err != nil {
+		return ErrRuntimeIdentity
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent || response.ContentLength > 0 || response.Header.Get("Content-Encoding") != "" {
+		_, _ = io.CopyN(io.Discard, response.Body, 4096)
+		return ErrRuntimeIdentity
+	}
+	content, err := io.ReadAll(io.LimitReader(response.Body, 1))
+	if err != nil || len(content) != 0 {
+		clear(content)
 		return ErrRuntimeIdentity
 	}
 	return nil

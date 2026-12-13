@@ -39,7 +39,11 @@ const (
 var (
 	ErrExchange     = errors.New("service identity exchange failed")
 	carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")
+	wellKnownNAT64  = netip.MustParsePrefix("64:ff9b::/96")
+	localUseNAT64   = netip.MustParsePrefix("64:ff9b:1::/48")
+	azureFabricIPv4 = netip.MustParseAddr("168.63.129.16")
 	awsMetadataIPv6 = netip.MustParseAddr("fd00:ec2::254")
+	gcpMetadataIPv6 = netip.MustParseAddr("fd20:ce::254")
 )
 
 type ClientConfig struct {
@@ -439,7 +443,9 @@ func resolveClientAddresses(ctx context.Context, host string) ([]netip.Addr, err
 func allowedClientAddress(address netip.Addr, development bool, developmentServiceHost bool) bool {
 	address = address.Unmap()
 	if !address.IsValid() || address.IsUnspecified() || address.IsMulticast() || address.IsLinkLocalUnicast() ||
-		address.IsLinkLocalMulticast() || carrierGradeNAT.Contains(address) || address == awsMetadataIPv6 {
+		address.IsLinkLocalMulticast() || carrierGradeNAT.Contains(address) || wellKnownNAT64.Contains(address) ||
+		localUseNAT64.Contains(address) || address == azureFabricIPv4 ||
+		address == awsMetadataIPv6 || address == gcpMetadataIPv6 {
 		return false
 	}
 	if address.IsLoopback() {

@@ -1,14 +1,11 @@
 package runtimeidentity
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/url"
 	"regexp"
@@ -18,7 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/domainry/praxis-identity-sdk/securefile"
+	"github.com/domainry/praxis-identity-sdk/internal/ed25519trust"
+	"github.com/domainry/praxis-identity-sdk/internal/strictjson"
 )
 
 var ErrForbidden = errors.New("runtime principal forbidden")
@@ -26,7 +24,6 @@ var ErrForbidden = errors.New("runtime principal forbidden")
 const (
 	RuntimeKeyAssurance = "urn:praxis:assurance:runtime-key-possession"
 	maxTokenBytes       = 16 << 10
-	maxTrustBundleBytes = 64 << 10
 	maxAccessTokenTTL   = time.Hour
 	maxProofAge         = time.Minute
 	maxClockSkew        = 30 * time.Second
@@ -149,7 +146,7 @@ func NewVerifierWithOptions(
 	options VerifierOptions,
 ) (*Verifier, error) {
 	issuer = strings.TrimRight(strings.TrimSpace(issuer), "/")
-	verificationKeys, err := copyVerificationKeys(keys)
+	verificationKeys, err := ed25519trust.Copy(keys)
 	developmentHTTPHosts, hostErr := normalizeDevelopmentHTTPHosts(options)
 	if issuer == "" || err != nil || hostErr != nil || replay == nil {
 		return nil, errors.New("runtime principal verifier configuration is invalid")
@@ -248,7 +245,7 @@ func (verifier *Verifier) verifyAccessToken(token, audience, requiredCapability 
 		Type      string   `json:"typ"`
 		Critical  []string `json:"crit,omitempty"`
 	}
-	if strictJSON(headerJSON, &header) != nil || header.Algorithm != "EdDSA" || header.Type != "praxis-runtime+jwt" ||
+	if strictjson.Decode(headerJSON, &header) != nil || header.Algorithm != "EdDSA" || header.Type != "praxis-runtime+jwt" ||
 		!identifierPattern.MatchString(header.KeyID) || len(header.Critical) != 0 {
 		return Principal{}, ErrForbidden
 	}
@@ -288,7 +285,7 @@ func (verifier *Verifier) verifyAccessToken(token, audience, requiredCapability 
 			Thumbprint string `json:"jkt"`
 		} `json:"cnf"`
 	}
-	if strictJSON(payloadJSON, &payload) != nil {
+	if strictjson.Decode(payloadJSON, &payload) != nil {
 		return Principal{}, ErrForbidden
 	}
 	issuedAt := time.Unix(payload.IssuedAt, 0).UTC()
@@ -364,7 +361,7 @@ func verifyProof(
 		} `json:"jwk"`
 		Critical []string `json:"crit,omitempty"`
 	}
-	if strictJSON(headerJSON, &header) != nil || header.Algorithm != "EdDSA" || header.Type != "dpop+jwt" ||
+	if strictjson.Decode(headerJSON, &header) != nil || header.Algorithm != "EdDSA" || header.Type != "dpop+jwt" ||
 		header.JWK.KeyType != "OKP" || header.JWK.Curve != "Ed25519" ||
 		(header.JWK.Use != "" && header.JWK.Use != "sig") || (header.JWK.Algorithm != "" && header.JWK.Algorithm != "EdDSA") ||
 		(header.JWK.KeyID != "" && !identifierPattern.MatchString(header.JWK.KeyID)) || len(header.Critical) != 0 {
@@ -396,7 +393,7 @@ func verifyProof(
 		IssuedAt  int64  `json:"iat"`
 		TokenHash string `json:"ath"`
 	}
-	if strictJSON(payloadJSON, &payload) != nil {
+	if strictjson.Decode(payloadJSON, &payload) != nil {
 		return proofClaims{}, ErrForbidden
 	}
 	proofTokenID, err := base64.RawURLEncoding.DecodeString(payload.TokenID)
@@ -575,119 +572,10 @@ func localHost(host string) bool {
 	return address != nil && address.IsLoopback()
 }
 
-func copyVerificationKeys(values map[string]ed25519.PublicKey) (map[string]ed25519.PublicKey, error) {
-	if len(values) == 0 || len(values) > 16 {
-		return nil, errors.New("runtime principal verification key count is invalid")
-	}
-	result := make(map[string]ed25519.PublicKey, len(values))
-	for keyID, publicKey := range values {
-		if !identifierPattern.MatchString(keyID) || len(publicKey) != ed25519.PublicKeySize {
-			return nil, errors.New("runtime principal verification key is invalid")
-		}
-		result[keyID] = append(ed25519.PublicKey(nil), publicKey...)
-	}
-	return result, nil
-}
-
 func readTrustBundle(path string) (map[string]ed25519.PublicKey, error) {
-	content, err := securefile.Read(path, securefile.Policy{Label: "runtime principal trust bundle", Maximum: maxTrustBundleBytes})
+	keys, err := ed25519trust.Read(path, "runtime principal trust bundle")
 	if err != nil {
 		return nil, errors.New("runtime principal trust bundle is invalid")
 	}
-	var document struct {
-		Keys []struct {
-			KeyType   string `json:"kty"`
-			Use       string `json:"use"`
-			Algorithm string `json:"alg"`
-			KeyID     string `json:"kid"`
-			Curve     string `json:"crv"`
-			X         string `json:"x"`
-		} `json:"keys"`
-	}
-	if strictJSON(content, &document) != nil || len(document.Keys) == 0 || len(document.Keys) > 16 {
-		return nil, errors.New("runtime principal trust bundle is invalid")
-	}
-	keys := make(map[string]ed25519.PublicKey, len(document.Keys))
-	for _, key := range document.Keys {
-		decoded, decodeErr := base64.RawURLEncoding.DecodeString(key.X)
-		if key.KeyType != "OKP" || key.Use != "sig" || key.Algorithm != "EdDSA" || key.Curve != "Ed25519" ||
-			!identifierPattern.MatchString(key.KeyID) || decodeErr != nil || len(decoded) != ed25519.PublicKeySize {
-			return nil, errors.New("runtime principal trust bundle contains an invalid key")
-		}
-		if _, duplicate := keys[key.KeyID]; duplicate {
-			return nil, errors.New("runtime principal trust bundle contains a duplicate key")
-		}
-		keys[key.KeyID] = append(ed25519.PublicKey(nil), decoded...)
-	}
 	return keys, nil
-}
-
-func strictJSON(value []byte, target any) error {
-	if err := rejectDuplicateJSONNames(value); err != nil {
-		return err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(value))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("unexpected trailing JSON value")
-	}
-	return nil
-}
-
-func rejectDuplicateJSONNames(value []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(value))
-	var walk func() error
-	walk = func() error {
-		token, err := decoder.Token()
-		if err != nil {
-			return err
-		}
-		delimiter, compound := token.(json.Delim)
-		if !compound {
-			return nil
-		}
-		switch delimiter {
-		case '{':
-			seen := map[string]struct{}{}
-			for decoder.More() {
-				nameToken, err := decoder.Token()
-				if err != nil {
-					return err
-				}
-				name, ok := nameToken.(string)
-				if !ok {
-					return errors.New("JSON object member name is invalid")
-				}
-				if _, duplicate := seen[name]; duplicate {
-					return errors.New("JSON object contains a duplicate member")
-				}
-				seen[name] = struct{}{}
-				if err := walk(); err != nil {
-					return err
-				}
-			}
-			_, err = decoder.Token()
-			return err
-		case '[':
-			for decoder.More() {
-				if err := walk(); err != nil {
-					return err
-				}
-			}
-			_, err = decoder.Token()
-			return err
-		default:
-			return errors.New("JSON delimiter is invalid")
-		}
-	}
-	if err := walk(); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("unexpected trailing JSON value")
-	}
-	return nil
 }

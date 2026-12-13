@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	identitysdk "github.com/domainry/domainry-identity-sdk"
+	"github.com/domainry/praxis-identity-sdk/internal/strictjson"
 )
 
 const (
@@ -113,7 +114,7 @@ func (client *Client) permissionCatalogRequest(
 		return ErrPermissionCatalog
 	}
 	content, err := io.ReadAll(io.LimitReader(response.Body, maximumPermissionCatalogBytes+1))
-	if err != nil || len(content) == 0 || len(content) > maximumPermissionCatalogBytes || strictJSON(content, output) != nil {
+	if err != nil || len(content) == 0 || len(content) > maximumPermissionCatalogBytes || strictjson.Decode(content, output) != nil {
 		return ErrPermissionCatalog
 	}
 	return nil

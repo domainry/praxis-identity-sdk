@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -205,6 +206,21 @@ func TestClientRejectsUnsafeEndpointAndPrivateKeyFiles(t *testing.T) {
 	candidate.PrivateKeyFile = inconsistentFile
 	if _, err := NewClient(candidate); err == nil {
 		t.Fatal("inconsistent Ed25519 keypair accepted")
+	}
+}
+
+func TestClientRejectsCloudMetadataAndFabricAddresses(t *testing.T) {
+	for _, value := range []string{
+		"168.63.129.16",
+		"169.254.169.254",
+		"64:ff9b::a9fe:a9fe",
+		"64:ff9b:1::a9fe:a9fe",
+		"fd00:ec2::254",
+		"fd20:ce::254",
+	} {
+		if allowedClientAddress(netip.MustParseAddr(value), false, false) {
+			t.Fatalf("cloud metadata or fabric address %s accepted", value)
+		}
 	}
 }
 
